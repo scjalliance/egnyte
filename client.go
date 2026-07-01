@@ -82,14 +82,16 @@ func (c *Client) Authenticate(ctx context.Context, username, password string) er
 		respBody, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 
-		// Token endpoint throttles with 409 (and defensively 429/503).
-		if resp.StatusCode == http.StatusConflict || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
+		// Token endpoint throttles with 409; also honor the shared throttle
+		// contract (429/503, 403+X-Mashery-Error-Code, 2xx error-body bug).
+		masheryCode := resp.Header.Get("X-Mashery-Error-Code")
+		if resp.StatusCode == http.StatusConflict || isThrottled(resp.StatusCode, masheryCode, respBody) {
 			delayHint = parseRetryAfter(resp.Header.Get("Retry-After"))
-			lastErr = &APIError{Status: resp.StatusCode, Message: http.StatusText(resp.StatusCode)}
+			lastErr = &APIError{Status: resp.StatusCode, Message: http.StatusText(resp.StatusCode), MasheryErrorCode: masheryCode}
 			continue
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return &APIError{Status: resp.StatusCode, Message: http.StatusText(resp.StatusCode)}
+			return &APIError{Status: resp.StatusCode, Message: http.StatusText(resp.StatusCode), MasheryErrorCode: masheryCode}
 		}
 		var tok struct {
 			AccessToken string `json:"access_token"`

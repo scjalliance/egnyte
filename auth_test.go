@@ -5,7 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,6 +14,9 @@ import (
 func TestAuthenticateStoresTokenAndSendsForm(t *testing.T) {
 	var gotPath, gotGrant, gotClientID, gotClientSecret, gotUser, gotPassword string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/x-www-form-urlencoded") {
+			t.Errorf("Content-Type = %q, want application/x-www-form-urlencoded", ct)
+		}
 		gotPath = r.URL.Path
 		_ = r.ParseForm()
 		gotGrant = r.PostForm.Get("grant_type")
@@ -47,24 +50,27 @@ func TestAuthenticateStoresTokenAndSendsForm(t *testing.T) {
 	if gotPassword != "pw" {
 		t.Fatalf("form: password=%q, want pw", gotPassword)
 	}
-	// Content-Type must be form-encoded so ParseForm read PostForm above.
-	_ = url.Values{}
 }
 
 func TestAuthenticateRetriesThrottleThenOK(t *testing.T) {
 	cases := []struct {
-		name   string
-		status int
+		name        string
+		status      int
+		masheryCode string
 	}{
-		{"409", http.StatusConflict},
-		{"429", http.StatusTooManyRequests},
-		{"503", http.StatusServiceUnavailable},
+		{"409", http.StatusConflict, ""},
+		{"429", http.StatusTooManyRequests, ""},
+		{"503", http.StatusServiceUnavailable, ""},
+		{"403_mashery", http.StatusForbidden, "ERR_403_DEVELOPER_OVER_QPS"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if atomic.AddInt32(&calls, 1) < 2 {
+					if tc.masheryCode != "" {
+						w.Header().Set("X-Mashery-Error-Code", tc.masheryCode)
+					}
 					w.WriteHeader(tc.status) // token-endpoint throttle
 					return
 				}
