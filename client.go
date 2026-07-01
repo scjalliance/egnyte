@@ -11,6 +11,11 @@ import (
 	"time"
 )
 
+// maxRetryDelay caps the exponential-backoff fallback used by wait. It does
+// not cap an explicit Retry-After hint, since Egnyte can legitimately ask for
+// a longer wait than this.
+const maxRetryDelay = 30 * time.Second
+
 // Client talks to the Egnyte Public API. Not safe for concurrent Authenticate.
 type Client struct {
 	cfg       Config
@@ -120,6 +125,9 @@ func (c *Client) wait(ctx context.Context, attempt int, hint time.Duration) erro
 	d := hint
 	if d <= 0 {
 		d = c.baseDelay * time.Duration(1<<uint(attempt-1))
+		if d > maxRetryDelay {
+			d = maxRetryDelay
+		}
 	}
 	t := time.NewTimer(d)
 	defer t.Stop()

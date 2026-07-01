@@ -58,7 +58,9 @@ func TestDoRequiresToken(t *testing.T) {
 }
 
 func TestDoPlain403IsHardError(t *testing.T) {
+	var calls int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
 		w.WriteHeader(http.StatusForbidden)
 		w.Write([]byte(`{"error":"forbidden"}`))
 	}))
@@ -69,10 +71,15 @@ func TestDoPlain403IsHardError(t *testing.T) {
 	if !errors.As(err, &apiErr) || apiErr.Status != 403 {
 		t.Fatalf("err = %v, want *APIError 403", err)
 	}
+	if calls != 1 {
+		t.Fatalf("calls = %d, want 1 (hard error must not be retried)", calls)
+	}
 }
 
 func TestDo401IsHardError(t *testing.T) {
+	var calls int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
 	defer srv.Close()
@@ -81,6 +88,9 @@ func TestDo401IsHardError(t *testing.T) {
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) || apiErr.Status != 401 {
 		t.Fatalf("err = %v, want *APIError 401", err)
+	}
+	if calls != 1 {
+		t.Fatalf("calls = %d, want 1 (hard error must not be retried)", calls)
 	}
 }
 
@@ -172,6 +182,44 @@ func TestDoContextCancel(t *testing.T) {
 	cancel()
 	if err := c.do(ctx, http.MethodGet, "x", nil, nil); err == nil {
 		t.Fatal("expected context error")
+	}
+}
+
+func TestDoContextCancelDuringRetry(t *testing.T) {
+	reqArrived := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case reqArrived <- struct{}{}:
+		default:
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	c := testClient(t, srv)
+	c.baseDelay = 2 * time.Second
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- c.do(ctx, http.MethodGet, "x", nil, nil)
+	}()
+
+	select {
+	case <-reqArrived:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for first request")
+	}
+	cancel()
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("do did not return promptly after cancel during backoff wait")
 	}
 }
 
