@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -35,6 +37,70 @@ func New(c Config) (*Client, error) {
 
 func (c *Client) urlFor(path string) string {
 	return c.cfg.baseURL() + "/" + path
+}
+
+// Authenticate obtains an OAuth2 access token via the resource-owner password
+// grant and stores it on the client. Password-grant tokens carry no refresh
+// token; a later 401 means the caller should Authenticate again.
+func (c *Client) Authenticate(ctx context.Context, username, password string) error {
+	form := url.Values{
+		"grant_type":    {"password"},
+		"client_id":     {c.cfg.ClientID},
+		"client_secret": {c.cfg.ClientSecret},
+		"username":      {username},
+		"password":      {password},
+	}
+	tokenURL := c.cfg.baseURL() + "/puboauth/token"
+
+	maxAttempts := *c.cfg.MaxRetries + 1
+	var lastErr error
+	var delayHint time.Duration
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if attempt > 0 {
+			if err := c.wait(ctx, attempt, delayHint); err != nil {
+				return err
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
+		if err != nil {
+			return fmt.Errorf("egnyte: new token request: %w", err)
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Accept", "application/json")
+		if c.cfg.UserAgent != "" {
+			req.Header.Set("User-Agent", c.cfg.UserAgent)
+		}
+		resp, err := c.cfg.HTTPClient.Do(req)
+		if err != nil {
+			lastErr = fmt.Errorf("egnyte: token request: %w", err)
+			delayHint = 0
+			continue
+		}
+		respBody, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+
+		// Token endpoint throttles with 409 (and defensively 429/503).
+		if resp.StatusCode == http.StatusConflict || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
+			delayHint = parseRetryAfter(resp.Header.Get("Retry-After"))
+			lastErr = &APIError{Status: resp.StatusCode, Message: http.StatusText(resp.StatusCode)}
+			continue
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return &APIError{Status: resp.StatusCode, Message: http.StatusText(resp.StatusCode)}
+		}
+		var tok struct {
+			AccessToken string `json:"access_token"`
+		}
+		if err := json.Unmarshal(respBody, &tok); err != nil {
+			return fmt.Errorf("egnyte: decode token: %w", err)
+		}
+		if tok.AccessToken == "" {
+			return fmt.Errorf("egnyte: token response had no access_token")
+		}
+		c.token = tok.AccessToken
+		return nil
+	}
+	return lastErr
 }
 
 // isThrottled reports whether a response should be retried as a rate-limit.
