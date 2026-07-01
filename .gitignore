@@ -1,0 +1,22 @@
+# Secrets — never commit
+.secrets/
+*.env
+!*.env.example
+# Go build output
+/bin/
+/dist/
+/egnyte
+*.test
+*.out
+coverage.*
+# Credentials
+*-credentials.json
+gcp-key*.json
+# OS / editor
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# SDD scratch (ledger, briefs, reports)
+.superpowers/
