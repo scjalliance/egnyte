@@ -119,16 +119,24 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	return lastErr
 }
 
+// backoffDelay returns the sleep before a retry: an explicit Retry-After hint
+// (used as-is, uncapped) when positive, else capped exponential backoff
+// (base × 2^(attempt-1), clamped to maxRetryDelay).
+func backoffDelay(base time.Duration, attempt int, hint time.Duration) time.Duration {
+	if hint > 0 {
+		return hint
+	}
+	d := base * time.Duration(1<<uint(attempt-1))
+	if d > maxRetryDelay {
+		d = maxRetryDelay
+	}
+	return d
+}
+
 // wait sleeps before a retry: the Retry-After hint if present, else capped
 // exponential backoff (baseDelay × 2^(attempt-1)). Cancellable via ctx.
 func (c *Client) wait(ctx context.Context, attempt int, hint time.Duration) error {
-	d := hint
-	if d <= 0 {
-		d = c.baseDelay * time.Duration(1<<uint(attempt-1))
-		if d > maxRetryDelay {
-			d = maxRetryDelay
-		}
-	}
+	d := backoffDelay(c.baseDelay, attempt, hint)
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {

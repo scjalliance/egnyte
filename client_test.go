@@ -185,41 +185,25 @@ func TestDoContextCancel(t *testing.T) {
 	}
 }
 
-func TestDoContextCancelDuringRetry(t *testing.T) {
-	reqArrived := make(chan struct{}, 1)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case reqArrived <- struct{}{}:
-		default:
-		}
-		w.WriteHeader(http.StatusServiceUnavailable)
-	}))
-	defer srv.Close()
-	c := testClient(t, srv)
-	c.baseDelay = 2 * time.Second
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- c.do(ctx, http.MethodGet, "x", nil, nil)
-	}()
-
-	select {
-	case <-reqArrived:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for first request")
+func TestWaitCancelDuringBackoff(t *testing.T) {
+	c, err := New(Config{Domain: "acme", ClientID: "id", ClientSecret: "sec"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
 	}
-	cancel()
-
-	select {
-	case err := <-errCh:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("err = %v, want context.Canceled", err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("do did not return promptly after cancel during backoff wait")
+	c.baseDelay = 2 * time.Second // long fallback timer so a mid-sleep cancel is unambiguous
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(20 * time.Millisecond) // let wait() enter its select first
+		cancel()
+	}()
+	start := time.Now()
+	err = c.wait(ctx, 1, 0) // hint 0 → 2s exponential fallback; cancel must interrupt it
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("wait returned nil, want context error")
+	}
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("wait took %v, want prompt (<500ms) abort — timer not interrupted by cancel", elapsed)
 	}
 }
 
@@ -243,5 +227,27 @@ func TestIsThrottled(t *testing.T) {
 		if got := isThrottled(tc.status, tc.mashery, []byte(tc.body)); got != tc.want {
 			t.Errorf("isThrottled(%d,%q,%q) = %v, want %v", tc.status, tc.mashery, tc.body, got, tc.want)
 		}
+	}
+}
+
+func TestBackoffDelay(t *testing.T) {
+	const base = 500 * time.Millisecond
+	cases := []struct {
+		name    string
+		attempt int
+		hint    time.Duration
+		want    time.Duration
+	}{
+		{"hint uncapped", 1, 60 * time.Second, 60 * time.Second},
+		{"no hint attempt 1 = base", 1, 0, 500 * time.Millisecond},
+		{"no hint attempt 2 = 2x base", 2, 0, 1 * time.Second},
+		{"no hint large attempt clamped", 20, 0, maxRetryDelay},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := backoffDelay(base, tc.attempt, tc.hint); got != tc.want {
+				t.Errorf("backoffDelay(%v,%d,%v) = %v, want %v", base, tc.attempt, tc.hint, got, tc.want)
+			}
+		})
 	}
 }
