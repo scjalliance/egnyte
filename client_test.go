@@ -220,6 +220,7 @@ func TestIsThrottled(t *testing.T) {
 		{403, "ERR_403_DEVELOPER_OVER_RATE", "", true},
 		{403, "", `{"error":"forbidden"}`, false},
 		{200, "", `<h1>Developer Over Qps</h1>`, true},
+		{200, "", `{"name":{"formatted":"Developer Over"}}`, false},
 		{200, "", `{"ok":true}`, false},
 		{404, "", "", false},
 	}

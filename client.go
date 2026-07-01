@@ -18,7 +18,10 @@ import (
 // a longer wait than this.
 const maxRetryDelay = 30 * time.Second
 
-// Client talks to the Egnyte Public API. Not safe for concurrent Authenticate.
+// Client talks to the Egnyte Public API. Once authenticated, a Client is safe
+// for concurrent use of its read methods. Authenticate writes the token field
+// unsynchronized and must never run concurrently with any other method call
+// on the same Client, including another Authenticate call.
 type Client struct {
 	cfg       Config
 	token     string        // Bearer access token, set by Authenticate
@@ -113,7 +116,7 @@ func isThrottled(status int, masheryCode string, body []byte) bool {
 	case http.StatusForbidden:
 		return masheryCode == "ERR_403_DEVELOPER_OVER_QPS" || masheryCode == "ERR_403_DEVELOPER_OVER_RATE"
 	}
-	if status >= 200 && status < 300 && bytes.Contains(body, []byte("Developer Over")) {
+	if status >= 200 && status < 300 && bytes.Contains(body, []byte("<h1>Developer Over")) {
 		return true
 	}
 	return false

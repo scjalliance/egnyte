@@ -31,6 +31,11 @@ func (c *Client) ListUsers(ctx context.Context, startIndex, count int) (UserList
 func (c *Client) ListAllUsers(ctx context.Context) ([]User, error) {
 	var out []User
 	start := 1
+	// Termination contract: this loop relies on either a short/empty page or
+	// TotalResults being set. A hypothetical server that streamed full pages
+	// forever with TotalResults unset would not self-limit here — but real
+	// Egnyte always reports totalResults, so this is a documented assumption,
+	// not a bug.
 	for {
 		page, err := c.ListUsers(ctx, start, maxUserPageSize)
 		if err != nil {
