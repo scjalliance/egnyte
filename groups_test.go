@@ -1,0 +1,162 @@
+package egnyte
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"testing"
+)
+
+func TestGetGroup(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/pubapi/v2/groups/grp-1" {
+			t.Errorf("path = %q", r.URL.Path)
+		}
+		w.Write([]byte(`{"id":"grp-1","displayName":"engineering",
+			"members":[{"value":"11"},{"value":"22"}]}`))
+	}))
+	defer srv.Close()
+	c := testClient(t, srv)
+	g, err := c.GetGroup(context.Background(), "grp-1")
+	if err != nil {
+		t.Fatalf("GetGroup: %v", err)
+	}
+	if g.ID != "grp-1" || g.DisplayName != "engineering" {
+		t.Fatalf("group = %+v", g)
+	}
+	if len(g.Members) != 2 || g.Members[0].Value != "11" || g.Members[1].Value != "22" {
+		t.Fatalf("members = %+v", g.Members)
+	}
+}
+
+func TestListGroupsClampsParams(t *testing.T) {
+	var gotStart, gotCount string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotStart = r.URL.Query().Get("startIndex")
+		gotCount = r.URL.Query().Get("count")
+		w.Write([]byte(`{"totalResults":0,"itemsPerPage":0,"startIndex":1,"resources":[]}`))
+	}))
+	defer srv.Close()
+	c := testClient(t, srv)
+	if _, err := c.ListGroups(context.Background(), 0, 500); err != nil {
+		t.Fatalf("ListGroups: %v", err)
+	}
+	if gotStart != "1" {
+		t.Fatalf("startIndex = %q, want 1 (floored)", gotStart)
+	}
+	if gotCount != "100" {
+		t.Fatalf("count = %q, want 100 (clamped)", gotCount)
+	}
+}
+
+// TestListAllGroupsPaginates is the paging-to-exhaustion regression: two full
+// pages must be concatenated (the legacy Make integration capped at 500).
+func TestListAllGroupsPaginates(t *testing.T) {
+	const total = 250 // > 2 full pages, and well past the old 500-item Make cap boundary in shape
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start, _ := strconv.Atoi(r.URL.Query().Get("startIndex"))
+		count, _ := strconv.Atoi(r.URL.Query().Get("count"))
+		if start < 1 {
+			start = 1
+		}
+		var buf string
+		n := 0
+		for i := start; i < start+count && i <= total; i++ {
+			if n > 0 {
+				buf += ","
+			}
+			buf += fmt.Sprintf(`{"id":"g%d","displayName":"grp%d","members":[{"value":"%d"}]}`, i, i, i)
+			n++
+		}
+		w.Write([]byte(fmt.Sprintf(`{"totalResults":%d,"itemsPerPage":%d,"startIndex":%d,"resources":[%s]}`, total, n, start, buf)))
+	}))
+	defer srv.Close()
+	c := testClient(t, srv)
+	groups, err := c.ListAllGroups(context.Background())
+	if err != nil {
+		t.Fatalf("ListAllGroups: %v", err)
+	}
+	if len(groups) != total {
+		t.Fatalf("len = %d, want %d", len(groups), total)
+	}
+	if groups[0].ID != "g1" || groups[total-1].ID != fmt.Sprintf("g%d", total) {
+		t.Fatalf("first/last = %s/%s", groups[0].ID, groups[total-1].ID)
+	}
+	// Members must decode along the way.
+	if len(groups[0].Members) != 1 || groups[0].Members[0].Value != "1" {
+		t.Fatalf("group[0] members = %+v", groups[0].Members)
+	}
+}
+
+// TestListAllGroupsConcatenatesTwoPages exercises the two-page boundary directly:
+// exactly 100 + 40 groups over two requests, concatenated in order.
+func TestListAllGroupsConcatenatesTwoPages(t *testing.T) {
+	const total = 140
+	var requests int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		start, _ := strconv.Atoi(r.URL.Query().Get("startIndex"))
+		if start < 1 {
+			start = 1
+		}
+		var buf string
+		n := 0
+		for i := start; i < start+maxGroupPageSize && i <= total; i++ {
+			if n > 0 {
+				buf += ","
+			}
+			buf += fmt.Sprintf(`{"id":"g%d","displayName":"grp%d"}`, i, i)
+			n++
+		}
+		w.Write([]byte(fmt.Sprintf(`{"totalResults":%d,"itemsPerPage":%d,"startIndex":%d,"resources":[%s]}`, total, n, start, buf)))
+	}))
+	defer srv.Close()
+	c := testClient(t, srv)
+	groups, err := c.ListAllGroups(context.Background())
+	if err != nil {
+		t.Fatalf("ListAllGroups: %v", err)
+	}
+	if requests != 2 {
+		t.Fatalf("requests = %d, want 2 (100 + 40)", requests)
+	}
+	if len(groups) != total {
+		t.Fatalf("len = %d, want %d", len(groups), total)
+	}
+	if groups[0].ID != "g1" || groups[total-1].ID != "g140" {
+		t.Fatalf("first/last = %s/%s", groups[0].ID, groups[total-1].ID)
+	}
+}
+
+func TestListAllGroupsZeroItemsPerPageTerminates(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Pathological: claims 10 total but returns an empty page with itemsPerPage 0.
+		w.Write([]byte(`{"totalResults":10,"itemsPerPage":0,"startIndex":1,"resources":[]}`))
+	}))
+	defer srv.Close()
+	c := testClient(t, srv)
+	groups, err := c.ListAllGroups(context.Background())
+	if err != nil {
+		t.Fatalf("ListAllGroups: %v", err)
+	}
+	if len(groups) != 0 {
+		t.Fatalf("len = %d, want 0 (must terminate, not loop)", len(groups))
+	}
+}
+
+// TestGetGroup401IsHardError confirms the shared transport surfaces a 401 as a
+// hard *APIError on the group read path (no silent retry), same as users.
+func TestGetGroup401IsHardError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	c := testClient(t, srv)
+	_, err := c.GetGroup(context.Background(), "grp-1")
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != 401 {
+		t.Fatalf("err = %v, want *APIError 401", err)
+	}
+}

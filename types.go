@@ -31,3 +31,26 @@ type UserList struct {
 	StartIndex   int    `json:"startIndex"`
 	Resources    []User `json:"resources"`
 }
+
+// GroupMember is a single member entry inside a Group's members list. Value is
+// the member's Egnyte user id (SCIM 1.0 "members":[{"value":...}] shape).
+type GroupMember struct {
+	Value string `json:"value"`
+}
+
+// Group is an Egnyte SCIM 1.0 group record (identity-relevant fields; other
+// audit/metadata fields returned by the API are tolerated but not surfaced).
+type Group struct {
+	ID          string        `json:"id"`
+	DisplayName string        `json:"displayName"`
+	Members     []GroupMember `json:"members"`
+}
+
+// GroupList is the paged envelope returned by GET /pubapi/v2/groups. It mirrors
+// UserList's SCIM envelope tags.
+type GroupList struct {
+	TotalResults int     `json:"totalResults"`
+	ItemsPerPage int     `json:"itemsPerPage"`
+	StartIndex   int     `json:"startIndex"`
+	Resources    []Group `json:"resources"`
+}
