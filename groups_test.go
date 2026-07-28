@@ -32,6 +32,32 @@ func TestGetGroup(t *testing.T) {
 	}
 }
 
+// TestGetGroupNumericMemberValue covers the real Egnyte response shape: the
+// SCIM member "value" comes back as a JSON NUMBER (the user id), not a string.
+// The decoder must normalize it to the decimal-string form so it joins against
+// strconv.Itoa(User.ID). Mixed number/string/null members are all tolerated.
+func TestGetGroupNumericMemberValue(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"id":"grp-9","displayName":"projects",
+			"members":[{"value":11},{"value":"22"},{"value":103823},{"value":null}]}`))
+	}))
+	defer srv.Close()
+	c := testClient(t, srv)
+	g, err := c.GetGroup(context.Background(), "grp-9")
+	if err != nil {
+		t.Fatalf("GetGroup: %v", err)
+	}
+	want := []string{"11", "22", "103823", ""}
+	if len(g.Members) != len(want) {
+		t.Fatalf("members = %+v", g.Members)
+	}
+	for i, w := range want {
+		if g.Members[i].Value != w {
+			t.Errorf("member[%d].Value = %q, want %q", i, g.Members[i].Value, w)
+		}
+	}
+}
+
 func TestListGroupsClampsParams(t *testing.T) {
 	var gotStart, gotCount string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

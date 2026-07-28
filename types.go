@@ -1,5 +1,11 @@
 package egnyte
 
+import (
+	"encoding/json"
+	"fmt"
+	"strconv"
+)
+
 // Name is an Egnyte user's structured name.
 type Name struct {
 	GivenName  string `json:"givenName"`
@@ -33,9 +39,35 @@ type UserList struct {
 }
 
 // GroupMember is a single member entry inside a Group's members list. Value is
-// the member's Egnyte user id (SCIM 1.0 "members":[{"value":...}] shape).
+// the member's Egnyte user id (SCIM 1.0 "members":[{"value":...}] shape),
+// normalized to its decimal-string form.
 type GroupMember struct {
 	Value string `json:"value"`
+}
+
+// UnmarshalJSON accepts the SCIM member "value" as either a JSON string or a
+// JSON number. Egnyte returns the numeric user id (matching User.ID), while the
+// SCIM spec nominally types it as a string; tolerate both and normalize to the
+// decimal-string form (== strconv.Itoa(User.ID), the join key consumers rely
+// on). A JSON null (or absent value) yields the empty string.
+func (m *GroupMember) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Value any `json:"value"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	switch v := raw.Value.(type) {
+	case string:
+		m.Value = v
+	case float64:
+		m.Value = strconv.FormatInt(int64(v), 10)
+	case nil:
+		m.Value = ""
+	default:
+		return fmt.Errorf("egnyte: unexpected group member value type %T", v)
+	}
+	return nil
 }
 
 // Group is an Egnyte SCIM 1.0 group record (identity-relevant fields; other
