@@ -2,6 +2,7 @@ package egnyte
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -184,5 +185,141 @@ func TestGetGroup401IsHardError(t *testing.T) {
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) || apiErr.Status != 401 {
 		t.Fatalf("err = %v, want *APIError 401", err)
+	}
+}
+
+func TestCreateGroup(t *testing.T) {
+	var gotMethod, gotPath string
+	var gotBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod, gotPath = r.Method, r.URL.Path
+		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+			t.Errorf("decode body: %v", err)
+		}
+		w.Write([]byte(`{"id":"grp-new","displayName":"projects","members":[{"value":11}]}`))
+	}))
+	defer srv.Close()
+	c := testClient(t, srv)
+
+	g, err := c.CreateGroup(context.Background(), "projects", []string{"11", "22"})
+	if err != nil {
+		t.Fatalf("CreateGroup: %v", err)
+	}
+	if gotMethod != "POST" || gotPath != "/pubapi/v2/groups" {
+		t.Errorf("request = %s %s", gotMethod, gotPath)
+	}
+	if gotBody["displayName"] != "projects" {
+		t.Errorf("displayName = %v", gotBody["displayName"])
+	}
+	schemas, _ := gotBody["schemas"].([]any)
+	if len(schemas) != 1 || schemas[0] != "urn:scim:schemas:core:1.0" {
+		t.Errorf("schemas = %v", gotBody["schemas"])
+	}
+	members, _ := gotBody["members"].([]any)
+	if len(members) != 2 {
+		t.Fatalf("members = %v", gotBody["members"])
+	}
+	first, _ := members[0].(map[string]any)
+	if first["value"] != "11" {
+		t.Errorf("members[0].value = %v", first["value"])
+	}
+	if g.ID != "grp-new" {
+		t.Errorf("returned group id = %q", g.ID)
+	}
+}
+
+func TestCreateGroupNoMembersOmitsEmptyList(t *testing.T) {
+	var gotBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewDecoder(r.Body).Decode(&gotBody)
+		w.Write([]byte(`{"id":"grp-empty","displayName":"empty-role"}`))
+	}))
+	defer srv.Close()
+	c := testClient(t, srv)
+
+	g, err := c.CreateGroup(context.Background(), "empty-role", nil)
+	if err != nil {
+		t.Fatalf("CreateGroup: %v", err)
+	}
+	if g.ID != "grp-empty" {
+		t.Errorf("id = %q", g.ID)
+	}
+	if members, ok := gotBody["members"]; ok {
+		if ms, _ := members.([]any); len(ms) != 0 {
+			t.Errorf("members should be absent or empty, got %v", members)
+		}
+	}
+}
+
+func TestRenameGroup(t *testing.T) {
+	var gotMethod, gotPath string
+	var gotBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod, gotPath = r.Method, r.URL.Path
+		json.NewDecoder(r.Body).Decode(&gotBody)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	c := testClient(t, srv)
+
+	if err := c.RenameGroup(context.Background(), "grp-1", "new-name"); err != nil {
+		t.Fatalf("RenameGroup: %v", err)
+	}
+	if gotMethod != "PATCH" || gotPath != "/pubapi/v2/groups/grp-1" {
+		t.Errorf("request = %s %s", gotMethod, gotPath)
+	}
+	if gotBody["displayName"] != "new-name" {
+		t.Errorf("displayName = %v", gotBody["displayName"])
+	}
+}
+
+func TestPatchGroupMembersAddAndRemove(t *testing.T) {
+	var gotMethod, gotPath string
+	var gotBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod, gotPath = r.Method, r.URL.Path
+		json.NewDecoder(r.Body).Decode(&gotBody)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	c := testClient(t, srv)
+
+	if err := c.PatchGroupMembers(context.Background(), "grp-2", []string{"11"}, []string{"22"}); err != nil {
+		t.Fatalf("PatchGroupMembers: %v", err)
+	}
+	if gotMethod != "PATCH" || gotPath != "/pubapi/v2/groups/grp-2" {
+		t.Errorf("request = %s %s", gotMethod, gotPath)
+	}
+	members, _ := gotBody["members"].([]any)
+	if len(members) != 2 {
+		t.Fatalf("members = %v", gotBody["members"])
+	}
+	add, _ := members[0].(map[string]any)
+	if add["value"] != "11" {
+		t.Errorf("add value = %v", add["value"])
+	}
+	if _, hasOp := add["operation"]; hasOp {
+		t.Errorf("add member must NOT carry an operation key, got %v", add)
+	}
+	del, _ := members[1].(map[string]any)
+	if del["value"] != "22" || del["operation"] != "delete" {
+		t.Errorf("remove member = %v, want value 22 + operation delete", del)
+	}
+}
+
+func TestPatchGroupMembersNoOpMakesNoRequest(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	c := testClient(t, srv)
+
+	if err := c.PatchGroupMembers(context.Background(), "grp-3", nil, nil); err != nil {
+		t.Fatalf("PatchGroupMembers: %v", err)
+	}
+	if calls != 0 {
+		t.Errorf("expected no HTTP call for an empty patch, got %d", calls)
 	}
 }
